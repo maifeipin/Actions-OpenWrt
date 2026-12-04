@@ -81,7 +81,7 @@ stop_service() {
   touch /tmp/singbox_stopping
   if [ -x /usr/bin/singbox-dns-watchdog.sh ]; then
     if ! /usr/bin/singbox-dns-watchdog.sh force-direct >/dev/null 2>&1; then
-      logger -t sing-box "stop_service: force-direct 返回失败（可能锁超时或 SmartDNS 异常），已保留停服标记交由下轮巡检重试"
+      logger -t sing-box "stop_service: force-direct 返回失败（可能锁超时或 MosDNS 异常），已保留停服标记交由下轮巡检重试"
       return 1
     fi
   fi
@@ -89,7 +89,18 @@ stop_service() {
 INITEOF
 chmod +x files/etc/init.d/sing-box
 
-# 6. 固件内置权限与目录初始化
-mkdir -p files/usr/bin files/etc/sing-box/nodes files/etc/smartdns files/etc/init.d
-chmod +x files/usr/bin/sb files/usr/bin/sing-box-menu files/usr/bin/singbox-dns-watchdog.sh files/etc/init.d/smartdns-upstream-init 2>/dev/null || true
+# 6. 预置 MosDNS v5 分流规则库（构建期下载全量国内域名 / 海外域名 / GeoIP CN）
+mkdir -p files/etc/mosdns/rules
+echo "[*] 下载 MosDNS v5 规则库 (direct-list / proxy-list / geoip-cn)..."
+curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/direct-list.txt" -o files/etc/mosdns/rules/direct-list.txt
+curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/proxy-list.txt" -o files/etc/mosdns/rules/proxy-list.txt
+curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn.txt" -o files/etc/mosdns/rules/geoip-cn.txt
+for f in files/etc/mosdns/rules/direct-list.txt files/etc/mosdns/rules/proxy-list.txt files/etc/mosdns/rules/geoip-cn.txt; do
+  [ -s "$f" ] || { echo "[!] MosDNS 规则文件下载失败或为空: $f"; exit 1; }
+done
+echo "[+] MosDNS v5 规则库已内置到 files/etc/mosdns/rules/"
+
+# 7. 固件内置权限与目录初始化
+mkdir -p files/usr/bin files/etc/sing-box/nodes files/etc/mosdns/rules files/etc/init.d
+chmod +x files/usr/bin/sb files/usr/bin/sing-box-menu files/usr/bin/singbox-dns-watchdog.sh files/usr/bin/mosdns-update-rules.sh files/etc/init.d/mosdns files/etc/init.d/mosdns-upstream-init 2>/dev/null || true
 

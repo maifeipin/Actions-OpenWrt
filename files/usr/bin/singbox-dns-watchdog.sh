@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sing-box DNS (127.0.0.1:1053) 健康探活与 SmartDNS 默认上游自动切换守护脚本
+# Sing-box DNS (127.0.0.1:1053) 健康探活与 MosDNS v5 远端上游自动切换守护脚本
 # 用法：
 #   singbox-dns-watchdog.sh               # 实测 1053 健康状态并自动切换 split / direct
 #   singbox-dns-watchdog.sh force-direct  # 主动停服时同步强制切回直连兜底
@@ -7,7 +7,8 @@
 STATE_FILE="/tmp/singbox_dns_mode"
 STOP_FLAG="/tmp/singbox_stopping"
 LOCK_DIR="/tmp/singbox-dns-watchdog.lock"
-UPSTREAM_CONF="/tmp/smartdns-default-upstream.conf"
+UPSTREAM_CONF="/tmp/mosdns-remote-upstream.yaml"
+MOSDNS_PORT="5335"
 LOCK_HELD=0
 
 release_lock() {
@@ -41,13 +42,31 @@ probe_port_dns() {
   return 1
 }
 
+wait_mosdns_ready() {
+  tries=0
+  while [ "$tries" -lt 6 ]; do
+    probe_port_dns "$MOSDNS_PORT" baidu.com aliyun.com && return 0
+    tries=$((tries + 1))
+    sleep 1
+  done
+  return 1
+}
+
 probe_singbox_1053() {
   [ -f "$STOP_FLAG" ] && return 1
   pidof sing-box >/dev/null 2>&1 || return 1
   probe_port_dns 1053 google.com cloudflare.com
 }
 
+is_agh_enabled() {
+  [ "$(uci -q get adguardhome.config.enabled 2>/dev/null || echo 0)" = "1" ]
+}
+
 set_dnsmasq_upstream() {
+  # 若用户手动启用了 AdGuardHome，不覆盖其可能调整过的 dnsmasq 上游配置
+  if is_agh_enabled; then
+    return 0
+  fi
   TARGET_SERVER="$1"
   NO_RESOLV="$2"
   if [ "$NO_RESOLV" = "1" ]; then
@@ -68,26 +87,37 @@ apply_mode() {
   FORCE="$2"
   CUR_MODE="$(cat "$STATE_FILE" 2>/dev/null || echo '')"
   if [ "$FORCE" != "1" ] && [ "$CUR_MODE" = "$TARGET_MODE" ]; then
-    if [ ! -x /etc/init.d/smartdns ] || {
-      [ -f "$UPSTREAM_CONF" ] && probe_port_dns 6053 baidu.com aliyun.com
+    if [ ! -x /etc/init.d/mosdns ] || {
+      [ -f "$UPSTREAM_CONF" ] && probe_port_dns "$MOSDNS_PORT" baidu.com aliyun.com
     }; then
       return 0
     fi
   fi
 
   OK=1
-  if [ -x /etc/init.d/smartdns ]; then
+  if [ -x /etc/init.d/mosdns ]; then
     if [ "$TARGET_MODE" = "split" ]; then
       cat > "${UPSTREAM_CONF}.tmp" <<'EOF' || OK=0
-# [AUTO] sing-box 1053 健康在线：默认组仅走 sing-box（海外 0 污染，国内走 china 组直连）
-server 127.0.0.1:1053
+# [AUTO] sing-box 1053 健康在线：远端上游走 sing-box（国内全量由 MosDNS 直接解析，不经过 sing-box）
+plugins:
+  - tag: forward_remote
+    type: forward
+    args:
+      upstreams:
+        - addr: udp://127.0.0.1:1053
 EOF
     else
       cat > "${UPSTREAM_CONF}.tmp" <<'EOF' || OK=0
-# [AUTO] sing-box 离线或 1053 异常：默认组自动回退直连上游，防断网
-server-https https://223.5.5.5/dns-query -host-name dns.alidns.com
-server 223.5.5.5
-server 119.29.29.29
+# [AUTO] sing-box 离线或 1053 异常：远端上游自动回退直连，防断网
+plugins:
+  - tag: forward_remote
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: https://223.5.5.5/dns-query
+        - addr: udp://223.5.5.5
+        - addr: udp://119.29.29.29
 EOF
     fi
 
@@ -97,12 +127,12 @@ EOF
       rm -f "${UPSTREAM_CONF}.tmp"
     fi
 
-    # 必须重启 SmartDNS 并实测 127.0.0.1:6053 可解析，才将 dnsmasq 指向 6053
+    # 重启 MosDNS 并实测 127.0.0.1:5335 可解析，才将 dnsmasq 指向 5335
     if [ "$OK" = "1" ]; then
-      if /etc/init.d/smartdns restart >/dev/null 2>&1 && probe_port_dns 6053 baidu.com aliyun.com; then
-        set_dnsmasq_upstream "127.0.0.1#6053" "1" || OK=0
+      if /etc/init.d/mosdns restart >/dev/null 2>&1 && wait_mosdns_ready; then
+        set_dnsmasq_upstream "127.0.0.1#${MOSDNS_PORT}" "1" || OK=0
       else
-        logger -t singbox-watchdog "SmartDNS 未就绪或 6053 探活失败，dnsmasq 临时回退直连 223.5.5.5"
+        logger -t singbox-watchdog "MosDNS 未就绪或 ${MOSDNS_PORT} 探活失败，dnsmasq 临时回退直连 223.5.5.5"
         set_dnsmasq_upstream "223.5.5.5" "0" || \
           logger -t singbox-watchdog "dnsmasq 直连回退失败，将在下轮重试"
         OK=0
@@ -118,7 +148,7 @@ EOF
 
   if [ "$OK" = "1" ] && printf '%s\n' "$TARGET_MODE" > "$STATE_FILE"; then
     if [ "$TARGET_MODE" = "split" ]; then
-      logger -t singbox-watchdog "1053 与 6053 健康探活均通过，已切换为分流模式"
+      logger -t singbox-watchdog "1053 与 MosDNS ${MOSDNS_PORT} 健康探活均通过，已切换为分流模式"
     else
       logger -t singbox-watchdog "已切换为全直连兜底模式 (force=${FORCE:-0})"
     fi

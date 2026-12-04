@@ -1,0 +1,9 @@
+# 自定义直连域名列表（保留升级；修改后执行 /etc/init.d/mosdns restart 生效）
+# 语法支持: domain:example.com (默认前缀可省略), full:a.example.com, keyword:xxx, regexp:xxx
+cn
+lan
+local
+synology.com
+synology.cn
+oray.com
+ctyun.cn

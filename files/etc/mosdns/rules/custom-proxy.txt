@@ -1,0 +1,4 @@
+# 自定义代理域名列表（保留升级；修改后执行 /etc/init.d/mosdns restart 生效）
+# 示例:
+# openai.com
+# claude.ai

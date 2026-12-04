@@ -1,47 +1,69 @@
 #!/bin/sh
-# Sing-box & sb (sing-box-menu) & SmartDNS Watchdog 固件首次启动/升级初始化脚本
-mkdir -p /etc/sing-box/nodes /etc/smartdns /etc/crontabs
+# Sing-box & sb (sing-box-menu) & MosDNS v5 Watchdog 固件首次启动/升级初始化脚本
+mkdir -p /etc/sing-box/nodes /etc/mosdns/rules /etc/crontabs
 
 # 1. 保留配置升级迁移：若旧版 sysupgrade 恢复了旧脚本/旧二进制，从 /rom 强制恢复新固件原版
-for fw_file in /etc/init.d/sing-box /etc/init.d/smartdns-upstream-init /usr/bin/sing-box /usr/bin/sb /usr/bin/sing-box-menu /usr/bin/singbox-dns-watchdog.sh; do
+for fw_file in \
+  /etc/init.d/sing-box \
+  /etc/init.d/mosdns \
+  /etc/init.d/mosdns-upstream-init \
+  /usr/bin/sing-box \
+  /usr/bin/sb \
+  /usr/bin/sing-box-menu \
+  /usr/bin/singbox-dns-watchdog.sh \
+  /usr/bin/mosdns-update-rules.sh; do
   if [ -f "/rom${fw_file}" ]; then
     cp -af "/rom${fw_file}" "$fw_file"
   fi
 done
-# 迁移旧 custom.conf 中指向 /etc/smartdns/*-upstream.conf 的受管引用（保留用户自定义规则）
-if [ -f /etc/smartdns/custom.conf ]; then
-  sed -i \
-    '/^[[:space:]]*conf-file[[:space:]]\+\/etc\/smartdns\/\(default\|singbox\)-upstream\.conf[[:space:]]*$/d' \
-    /etc/smartdns/custom.conf || exit 1
+
+# 清理从旧版 SmartDNS 固件升级遗留的启动项
+if [ -x /etc/init.d/smartdns-upstream-init ]; then
+  /etc/init.d/smartdns-upstream-init disable 2>/dev/null || true
+  rm -f /etc/init.d/smartdns-upstream-init
 fi
-grep -qE '^[[:space:]]*conf-file[[:space:]]+/tmp/smartdns-default-upstream\.conf[[:space:]]*$' /etc/smartdns/custom.conf 2>/dev/null || \
-  printf '\nconf-file /tmp/smartdns-default-upstream.conf\n' >> /etc/smartdns/custom.conf || exit 1
-rm -f /etc/smartdns/default-upstream.conf /etc/smartdns/singbox-upstream.conf
 
 [ -f /usr/bin/sb ] && chmod +x /usr/bin/sb
 [ -f /usr/bin/sb ] && ln -sf /usr/bin/sb /usr/bin/sing-box-menu
 [ -f /usr/bin/singbox-dns-watchdog.sh ] && chmod +x /usr/bin/singbox-dns-watchdog.sh
-[ -f /etc/init.d/smartdns-upstream-init ] && chmod +x /etc/init.d/smartdns-upstream-init
+[ -f /usr/bin/mosdns-update-rules.sh ] && chmod +x /usr/bin/mosdns-update-rules.sh
+[ -f /etc/init.d/mosdns ] && chmod +x /etc/init.d/mosdns
+[ -f /etc/init.d/mosdns-upstream-init ] && chmod +x /etc/init.d/mosdns-upstream-init
 
-# 2. 启用开机前置直连初始化服务（START=18，确保每次重启/断电恢复后先写 /tmp 直连兜底）
-/etc/init.d/smartdns-upstream-init enable 2>/dev/null || true
-/etc/init.d/smartdns-upstream-init start 2>/dev/null || true
+# 2. 启用开机前置直连初始化服务（START=18）与 MosDNS v5 服务（START=19）
+/etc/init.d/mosdns-upstream-init enable 2>/dev/null || true
+/etc/init.d/mosdns-upstream-init start 2>/dev/null || true
+/etc/init.d/mosdns enable 2>/dev/null || true
+/etc/init.d/mosdns restart 2>/dev/null || true
 
-# 3. 注册每分钟 1053 健康探活与故障自动回退 cron
+# 3. 注册每分钟 1053 健康探活与每周 MosDNS 规则库自动更新 cron
 grep -qF "/usr/bin/singbox-dns-watchdog.sh" /etc/crontabs/root 2>/dev/null || \
   echo "* * * * * /usr/bin/singbox-dns-watchdog.sh >/dev/null 2>&1" >> /etc/crontabs/root
+grep -qF "/usr/bin/mosdns-update-rules.sh" /etc/crontabs/root 2>/dev/null || \
+  echo "30 4 * * 1 /usr/bin/mosdns-update-rules.sh >/dev/null 2>&1" >> /etc/crontabs/root
 /etc/init.d/cron enable 2>/dev/null || true
 /etc/init.d/cron restart 2>/dev/null || true
 
-# 4. 清理旧版 sysupgrade.conf 中会覆盖新固件脚本或运行态文件的路径
+# 4. 清理旧版 sysupgrade.conf 中会覆盖新固件脚本或旧 SmartDNS 的路径
 if [ -f /etc/sysupgrade.conf ]; then
-  for obsolete in /usr/bin/sing-box /etc/init.d/sing-box /etc/smartdns/ /usr/bin/singbox-dns-watchdog.sh /usr/bin/sb /usr/bin/sing-box-menu; do
+  for obsolete in \
+    /usr/bin/sing-box \
+    /etc/init.d/sing-box \
+    /etc/smartdns/ \
+    /etc/smartdns/custom.conf \
+    /usr/bin/singbox-dns-watchdog.sh \
+    /usr/bin/sb \
+    /usr/bin/sing-box-menu; do
     sed -i "\|^${obsolete}$|d" /etc/sysupgrade.conf 2>/dev/null || true
   done
 fi
 
-# 5. 仅在 sysupgrade.conf 保留真正的用户配置（节点、config.json 与 SmartDNS 自定义规则）
-for path in /etc/sing-box/ /etc/smartdns/custom.conf; do
+# 5. 仅在 sysupgrade.conf 保留真正的用户配置（节点、config.json 与 MosDNS 自定义规则）
+for path in \
+  /etc/sing-box/ \
+  /etc/mosdns/config.yaml \
+  /etc/mosdns/rules/custom-direct.txt \
+  /etc/mosdns/rules/custom-proxy.txt; do
   grep -qF "$path" /etc/sysupgrade.conf 2>/dev/null || echo "$path" >> /etc/sysupgrade.conf
 done
 

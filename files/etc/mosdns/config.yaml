@@ -1,0 +1,125 @@
+log:
+  level: warn
+
+# 运行态远端上游放在内存临时文件系统 /tmp，每次开机由 mosdns-upstream-init (START=18) 初始化为直连兜底；
+# 待 sing-box 1053 探活通过后，由 /usr/bin/singbox-dns-watchdog.sh 自动切换为 udp://127.0.0.1:1053
+include:
+  - /tmp/mosdns-remote-upstream.yaml
+
+plugins:
+  # 1. 规则集（固件构建时预置最新规则，可通过 /usr/bin/mosdns-update-rules.sh 定时更新）
+  - tag: geosite_cn
+    type: domain_set
+    args:
+      files:
+        - /etc/mosdns/rules/direct-list.txt
+
+  - tag: geosite_proxy
+    type: domain_set
+    args:
+      files:
+        - /etc/mosdns/rules/proxy-list.txt
+
+  - tag: custom_direct
+    type: domain_set
+    args:
+      files:
+        - /etc/mosdns/rules/custom-direct.txt
+
+  - tag: custom_proxy
+    type: domain_set
+    args:
+      files:
+        - /etc/mosdns/rules/custom-proxy.txt
+
+  - tag: geoip_cn
+    type: ip_set
+    args:
+      files:
+        - /etc/mosdns/rules/geoip-cn.txt
+
+  # 2. 乐观缓存（热域名 0ms 响应，大幅减少回源和 sing-box 压力）
+  - tag: lazy_cache
+    type: cache
+    args:
+      size: 16384
+      lazy_cache_ttl: 86400
+
+  # 3. 国内高可用直连上游（完全绕开 sing-box）
+  - tag: forward_local
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: https://223.5.5.5/dns-query
+        - addr: https://1.12.12.12/dns-query
+        - addr: udp://223.5.5.5
+        - addr: udp://119.29.29.29
+
+  # 4. 远端查询序列（优先走 /tmp/mosdns-remote-upstream.yaml 中的 forward_remote；
+  #    若 sing-box 突发卡死无响应，自动兜底到 forward_local，防止客户端干等超时）
+  - tag: query_remote
+    type: sequence
+    args:
+      - exec: $forward_remote
+      - matches: "!has_resp"
+        exec: $forward_local
+
+  # 5. 未知域名 IP 校验分流：先查国内上游，若返回非中国 IP 则丢弃并交由 fallback 转远端
+  - tag: check_cn_ip
+    type: sequence
+    args:
+      - matches: "!resp_ip $geoip_cn"
+        exec: drop_resp
+
+  - tag: local_if_cn_ip
+    type: sequence
+    args:
+      - exec: $forward_local
+      - matches: has_resp
+        exec: jump check_cn_ip
+
+  - tag: fallback
+    type: fallback
+    args:
+      primary: local_if_cn_ip
+      secondary: query_remote
+      threshold: 500
+      always_standby: false
+
+  # 6. 主处理流水线
+  - tag: main_sequence
+    type: sequence
+    args:
+      # 命中乐观缓存直接返回
+      - exec: $lazy_cache
+      - matches: has_resp
+        exec: accept
+
+      # 自定义直连与全量国内域名：100% 走国内上游，绝不触碰 sing-box
+      - matches: qname $custom_direct $geosite_cn
+        exec: $forward_local
+      - matches: has_resp
+        exec: accept
+
+      # 自定义代理与已知海外域名：走远端上游（split 模式下为 sing-box:1053）
+      - matches: qname $custom_proxy $geosite_proxy
+        exec: $query_remote
+      - matches: has_resp
+        exec: accept
+
+      # 其余未知域名：通过 GeoIP 二次校验分流
+      - exec: $fallback
+
+  # 7. 本地监听（默认由 dnsmasq 53 转发至 127.0.0.1#5335；启用 AdGuardHome 时也可将其上游指向 127.0.0.1:5335）
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main_sequence
+      listen: 127.0.0.1:5335
+
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main_sequence
+      listen: 127.0.0.1:5335

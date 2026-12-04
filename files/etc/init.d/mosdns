@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+# MosDNS v5 前置分流服务（在 mosdns-upstream-init START=18 之后立即启动）
+START=19
+STOP=89
+USE_PROCD=1
+
+PROG=/usr/bin/mosdns
+RES_DIR=/etc/mosdns
+CONF=config.yaml
+
+start_service() {
+  # 防御性兜底：若 /tmp/mosdns-remote-upstream.yaml 尚未生成，先初始化为直连模式
+  if [ ! -f /tmp/mosdns-remote-upstream.yaml ] && [ -x /etc/init.d/mosdns-upstream-init ]; then
+    /etc/init.d/mosdns-upstream-init start >/dev/null 2>&1 || true
+  fi
+
+  procd_open_instance
+  procd_set_param command "$PROG" start -d "$RES_DIR" -c "$CONF"
+  procd_set_param user root
+  procd_set_param stdout 1
+  procd_set_param stderr 1
+  procd_set_param respawn "${respawn_threshold:-3600}" "${respawn_timeout:-5}" "${respawn_retry:-5}"
+  procd_close_instance
+}

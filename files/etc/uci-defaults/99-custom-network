@@ -54,19 +54,14 @@ uci set dhcp.wan6.ndp='relay'
 uci set dhcp.wan6.master='1'
 uci commit dhcp
 
-# 3. SmartDNS 前置初始化 (监听 6053，由 dnsmasq 转发；国内直连不走 sing-box)
-if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
-  uci set smartdns.@smartdns[0].enabled='1'
-  uci set smartdns.@smartdns[0].port='6053'
-  # 由 watchdog 在 6053 探活通过后统一设置 dnsmasq 上游。
-  uci set smartdns.@smartdns[0].auto_set_dnsmasq='0'
-  uci set smartdns.@smartdns[0].ipv6_server='1'
-  uci set smartdns.@smartdns[0].dualstack_ip_selection='1'
-  uci set smartdns.@smartdns[0].prefetch_domain='1'
-  uci set smartdns.@smartdns[0].serve_expired='1'
-  uci set smartdns.@smartdns[0].cache_size='8192'
-  uci set smartdns.@smartdns[0].seconddns_enabled='0'
-  uci commit smartdns
+# 3. AdGuardHome 预装但默认禁用（按需手动开启做内网限流/查询日志，上游可指向 127.0.0.1:5335）
+if uci -q get adguardhome.config >/dev/null 2>&1; then
+  uci set adguardhome.config.enabled='0'
+  uci commit adguardhome
+fi
+if [ -x /etc/init.d/adguardhome ]; then
+  /etc/init.d/adguardhome stop >/dev/null 2>&1 || true
+  /etc/init.d/adguardhome disable >/dev/null 2>&1 || true
 fi
 
 rm -f /etc/uci-defaults/99-custom-network
