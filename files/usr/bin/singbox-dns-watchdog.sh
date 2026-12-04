@@ -59,15 +59,23 @@ probe_singbox_1053() {
 }
 
 is_agh_taking_over_dnsmasq() {
-  # 仅当 AdGuardHome 已启用、进程实际存活，且确实已接管 dnsmasq（port=0 接管 53，或 dnsmasq 上游指向非受管地址）时才跳过覆盖
+  # 仅当 AdGuardHome 已启用、进程存活、且实测其接管的 DNS 端口可正常解析时，才跳过覆盖 dnsmasq
   [ "$(uci -q get adguardhome.config.enabled 2>/dev/null || echo 0)" = "1" ] || return 1
   pidof AdGuardHome >/dev/null 2>&1 || return 1
-  [ "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || echo 53)" = "0" ] && return 0
+  # 场景 1: AdGuardHome 直接接管 53 端口（dnsmasq port=0）
+  if [ "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || echo 53)" = "0" ]; then
+    probe_port_dns 53 baidu.com aliyun.com && return 0
+    return 1
+  fi
+  # 场景 2: dnsmasq 上游已指向本机非受管端口（如 127.0.0.1#5353 给 AGH），实测该端口可解析
   CUR_SRV="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || echo '')"
-  [ -n "$CUR_SRV" ] && \
-    [ "$CUR_SRV" != "127.0.0.1#${MOSDNS_PORT}" ] && \
-    [ "$CUR_SRV" != "127.0.0.1#1053" ] && \
-    [ "$CUR_SRV" != "223.5.5.5" ] && return 0
+  case "$CUR_SRV" in
+    127.0.0.1#*)
+      AGH_PORT="${CUR_SRV#127.0.0.1#}"
+      [ "$AGH_PORT" != "$MOSDNS_PORT" ] && [ "$AGH_PORT" != "1053" ] && \
+        probe_port_dns "$AGH_PORT" baidu.com aliyun.com && return 0
+      ;;
+  esac
   return 1
 }
 

@@ -67,6 +67,9 @@ plugins:
     type: sequence
     args:
       - exec: $forward_remote
+      # 丢弃 SERVFAIL(2) / REFUSED(5) 以触发 fallback 回退直连，同时保留正常 NOERROR/NODATA(0) 与 NXDOMAIN(3)
+      - matches: rcode 2 5
+        exec: drop_resp
 
   - tag: remote_with_fallback
     type: fallback
