@@ -70,20 +70,20 @@ ensure_singbox_nft_bypass() {
   done
 
   if nft list chain inet sing-box prerouting_udp_icmp >/dev/null 2>&1; then
-    nft list chain inet sing-box prerouting_udp_icmp | grep -q 'meta l4proto ipv6-icmp return' || {
+    nft list chain inet sing-box prerouting_udp_icmp | grep -q 'meta l4proto ipv6-icmp return' || \
       nft insert rule inet sing-box prerouting_udp_icmp meta l4proto ipv6-icmp return 2>/dev/null || true
+    nft list chain inet sing-box prerouting_udp_icmp | grep -q 'fe80::/10' || \
       nft insert rule inet sing-box prerouting_udp_icmp ip6 daddr '{ fe80::/10, ff00::/8 }' return 2>/dev/null || true
-    }
   fi
 
   for ch in output output_udp_icmp; do
     if nft list chain inet sing-box "$ch" >/dev/null 2>&1; then
       nft list chain inet sing-box "$ch" | grep -q '223.5.5.5' || \
         nft insert rule inet sing-box "$ch" ip daddr '{ 223.5.5.5, 1.12.12.12, 119.29.29.29 }' return 2>/dev/null || true
-      nft list chain inet sing-box "$ch" | grep -q 'meta l4proto ipv6-icmp return' || {
+      nft list chain inet sing-box "$ch" | grep -q 'meta l4proto ipv6-icmp return' || \
         nft insert rule inet sing-box "$ch" meta l4proto ipv6-icmp return 2>/dev/null || true
+      nft list chain inet sing-box "$ch" | grep -q 'fe80::/10' || \
         nft insert rule inet sing-box "$ch" ip6 daddr '{ fe80::/10, ff00::/8 }' return 2>/dev/null || true
-      }
     fi
   done
 }
