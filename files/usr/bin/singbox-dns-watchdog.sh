@@ -1,8 +1,9 @@
 #!/bin/sh
-# Sing-box DNS (127.0.0.1:1053) 健康探活与 MosDNS v5 远端上游自动切换守护脚本
+# Sing-box DNS (127.0.0.1:1053) 健康探活、MosDNS v5 远端上游自动切换与 sing-box nftables 绕行守护脚本
 # 用法：
-#   singbox-dns-watchdog.sh               # 实测 1053 健康状态并自动切换 split / direct
+#   singbox-dns-watchdog.sh               # 补齐绕行规则 + 实测 1053 健康状态并自动切换 split / direct
 #   singbox-dns-watchdog.sh force-direct  # 主动停服时同步强制切回直连兜底
+#   singbox-dns-watchdog.sh ensure-nft    # 仅幂等补齐 inet sing-box 四条链的绕行规则
 
 STATE_FILE="/tmp/singbox_dns_mode"
 STOP_FLAG="/tmp/singbox_stopping"
@@ -42,14 +43,49 @@ probe_port_dns() {
   return 1
 }
 
-wait_mosdns_ready() {
+wait_port_ready() {
+  PORT="$1"
+  MAX_TRIES="${2:-6}"
   tries=0
-  while [ "$tries" -lt 6 ]; do
-    probe_port_dns "$MOSDNS_PORT" baidu.com aliyun.com && return 0
+  while [ "$tries" -lt "$MAX_TRIES" ]; do
+    probe_port_dns "$PORT" baidu.com aliyun.com && return 0
     tries=$((tries + 1))
     sleep 1
   done
   return 1
+}
+
+# 幂等确保 inet sing-box 的 prerouting / prerouting_udp_icmp / output / output_udp_icmp
+# 四条链都包含 NAS MAC、eth0、IPv6 控制报文及 MosDNS 国内上游绕行规则（兼容 procd respawn）
+ensure_singbox_nft_bypass() {
+  nft list table inet sing-box >/dev/null 2>&1 || return 0
+
+  for ch in prerouting prerouting_udp_icmp; do
+    if nft list chain inet sing-box "$ch" >/dev/null 2>&1; then
+      nft list chain inet sing-box "$ch" | grep -q 'c4:83:4f:27:20:15' || \
+        nft insert rule inet sing-box "$ch" ether saddr '{ c4:83:4f:27:20:15, b6:2b:ce:69:af:96 }' return 2>/dev/null || true
+      nft list chain inet sing-box "$ch" | grep -q 'iifname "eth0"' || \
+        nft insert rule inet sing-box "$ch" iifname "eth0" return 2>/dev/null || true
+    fi
+  done
+
+  if nft list chain inet sing-box prerouting_udp_icmp >/dev/null 2>&1; then
+    nft list chain inet sing-box prerouting_udp_icmp | grep -q 'ipv6-icmp' || {
+      nft insert rule inet sing-box prerouting_udp_icmp meta l4proto ipv6-icmp return 2>/dev/null || true
+      nft insert rule inet sing-box prerouting_udp_icmp ip6 daddr '{ fe80::/10, ff00::/8 }' return 2>/dev/null || true
+    }
+  fi
+
+  for ch in output output_udp_icmp; do
+    if nft list chain inet sing-box "$ch" >/dev/null 2>&1; then
+      nft list chain inet sing-box "$ch" | grep -q '223.5.5.5' || \
+        nft insert rule inet sing-box "$ch" ip daddr '{ 223.5.5.5, 1.12.12.12, 119.29.29.29 }' return 2>/dev/null || true
+      nft list chain inet sing-box "$ch" | grep -q 'ipv6-icmp' || {
+        nft insert rule inet sing-box "$ch" meta l4proto ipv6-icmp return 2>/dev/null || true
+        nft insert rule inet sing-box "$ch" ip6 daddr '{ fe80::/10, ff00::/8 }' return 2>/dev/null || true
+      }
+    fi
+  done
 }
 
 probe_singbox_1053() {
@@ -89,7 +125,7 @@ set_dnsmasq_upstream() {
   if [ "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || echo 53)" = "0" ]; then
     logger -t singbox-watchdog "检测到 53 端口接管失效，正在停止异常 AdGuardHome 并恢复 dnsmasq 监听 53"
     [ -x /etc/init.d/adguardhome ] && /etc/init.d/adguardhome stop >/dev/null 2>&1 || true
-    uci -q delete dhcp.@dnsmasq[0].port || true
+    uci -q delete dhcp.@dnsmasq[0].port || return 1
   fi
   if [ "$NO_RESOLV" = "1" ]; then
     uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null || return 1
@@ -101,6 +137,11 @@ set_dnsmasq_upstream() {
   uci add_list dhcp.@dnsmasq[0].server="$TARGET_SERVER" 2>/dev/null || return 1
   uci commit dhcp 2>/dev/null || return 1
   /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+  # 实测 53 端口已恢复解析才视为成功，避免 53 被占用或 dnsmasq 启动失败时误报恢复
+  wait_port_ready 53 4 || {
+    logger -t singbox-watchdog "dnsmasq 重启后 53 端口探活失败，交由下轮重试"
+    return 1
+  }
   return 0
 }
 
@@ -153,7 +194,7 @@ EOF
 
     # 重启 MosDNS 并实测 127.0.0.1:5335 可解析，才将 dnsmasq 指向 5335
     if [ "$OK" = "1" ]; then
-      if /etc/init.d/mosdns restart >/dev/null 2>&1 && wait_mosdns_ready; then
+      if /etc/init.d/mosdns restart >/dev/null 2>&1 && wait_port_ready "$MOSDNS_PORT" 6; then
         set_dnsmasq_upstream "127.0.0.1#${MOSDNS_PORT}" "1" || OK=0
       else
         logger -t singbox-watchdog "MosDNS 未就绪或 ${MOSDNS_PORT} 探活失败，dnsmasq 临时回退直连 223.5.5.5"
@@ -184,12 +225,20 @@ EOF
   fi
 }
 
+if [ "${1:-}" = "ensure-nft" ]; then
+  ensure_singbox_nft_bypass
+  exit 0
+fi
+
 acquire_lock || exit 1
 
 if [ "${1:-}" = "force-direct" ]; then
   apply_mode "direct" "1"
   exit $?
 fi
+
+# 每次巡检均幂等补齐 sing-box 绕行规则（兜底 procd respawn 重建表）
+ensure_singbox_nft_bypass
 
 if probe_singbox_1053; then
   apply_mode "split" "0"
