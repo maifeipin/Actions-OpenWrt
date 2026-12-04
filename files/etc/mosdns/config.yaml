@@ -56,14 +56,30 @@ plugins:
         - addr: udp://223.5.5.5
         - addr: udp://119.29.29.29
 
-  # 4. 远端查询序列（优先走 /tmp/mosdns-remote-upstream.yaml 中的 forward_remote；
-  #    若 sing-box 突发卡死无响应，自动兜底到 forward_local，防止客户端干等超时）
-  - tag: query_remote
+  # 4. 远端查询与即时故障回退（用 fallback 插件包裹，解决 forward 报错中止 sequence 的问题：
+  #    当 sing-box:1053 拒绝连接、超时或出错时，单次查询即时回退到 local_seq，无需等 watchdog 巡检）
+  - tag: local_seq
+    type: sequence
+    args:
+      - exec: $forward_local
+
+  - tag: remote_raw_seq
     type: sequence
     args:
       - exec: $forward_remote
-      - matches: "!has_resp"
-        exec: $forward_local
+
+  - tag: remote_with_fallback
+    type: fallback
+    args:
+      primary: remote_raw_seq
+      secondary: local_seq
+      threshold: 1500
+      always_standby: false
+
+  - tag: query_remote
+    type: sequence
+    args:
+      - exec: $remote_with_fallback
 
   # 5. 未知域名 IP 校验分流：先查国内上游，若返回非中国 IP 则丢弃并交由 fallback 转远端
   - tag: check_cn_ip
@@ -87,7 +103,7 @@ plugins:
       threshold: 500
       always_standby: false
 
-  # 6. 主处理流水线
+  # 6. 主处理流水线（自定义规则优先于全量规则库，确保 custom-proxy.txt 可覆盖国内列表）
   - tag: main_sequence
     type: sequence
     args:
@@ -96,14 +112,26 @@ plugins:
       - matches: has_resp
         exec: accept
 
-      # 自定义直连与全量国内域名：100% 走国内上游，绝不触碰 sing-box
-      - matches: qname $custom_direct $geosite_cn
+      # 优先匹配用户自定义直连规则
+      - matches: qname $custom_direct
         exec: $forward_local
       - matches: has_resp
         exec: accept
 
-      # 自定义代理与已知海外域名：走远端上游（split 模式下为 sing-box:1053）
-      - matches: qname $custom_proxy $geosite_proxy
+      # 其次匹配用户自定义代理规则（可覆盖 geosite_cn）
+      - matches: qname $custom_proxy
+        exec: $query_remote
+      - matches: has_resp
+        exec: accept
+
+      # 全量国内域名：100% 走国内上游，绝不触碰 sing-box
+      - matches: qname $geosite_cn
+        exec: $forward_local
+      - matches: has_resp
+        exec: accept
+
+      # 已知海外域名：走远端上游（split 模式下为 sing-box:1053，异常时即时回退直连）
+      - matches: qname $geosite_proxy
         exec: $query_remote
       - matches: has_resp
         exec: accept

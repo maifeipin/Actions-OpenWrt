@@ -58,13 +58,21 @@ probe_singbox_1053() {
   probe_port_dns 1053 google.com cloudflare.com
 }
 
-is_agh_enabled() {
-  [ "$(uci -q get adguardhome.config.enabled 2>/dev/null || echo 0)" = "1" ]
+is_agh_taking_over_dnsmasq() {
+  # 仅当 AdGuardHome 已启用、进程实际存活，且确实已接管 dnsmasq（port=0 接管 53，或 dnsmasq 上游指向非受管地址）时才跳过覆盖
+  [ "$(uci -q get adguardhome.config.enabled 2>/dev/null || echo 0)" = "1" ] || return 1
+  pidof AdGuardHome >/dev/null 2>&1 || return 1
+  [ "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || echo 53)" = "0" ] && return 0
+  CUR_SRV="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || echo '')"
+  [ -n "$CUR_SRV" ] && \
+    [ "$CUR_SRV" != "127.0.0.1#${MOSDNS_PORT}" ] && \
+    [ "$CUR_SRV" != "127.0.0.1#1053" ] && \
+    [ "$CUR_SRV" != "223.5.5.5" ] && return 0
+  return 1
 }
 
 set_dnsmasq_upstream() {
-  # 若用户手动启用了 AdGuardHome，不覆盖其可能调整过的 dnsmasq 上游配置
-  if is_agh_enabled; then
+  if is_agh_taking_over_dnsmasq; then
     return 0
   fi
   TARGET_SERVER="$1"
