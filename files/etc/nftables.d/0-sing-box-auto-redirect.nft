@@ -1,0 +1,10 @@
+chain input {
+	type filter hook input priority filter; policy accept;
+	iifname "tun0" counter accept comment "!sing-box: Accept traffic from tun"
+	oifname "tun0" counter accept comment "!sing-box: Accept traffic from tun"
+}
+chain forward {
+	type filter hook forward priority filter; policy accept;
+	iifname "tun0" counter accept comment "!sing-box: Accept traffic from tun"
+	oifname "tun0" counter accept comment "!sing-box: Accept traffic from tun"
+}

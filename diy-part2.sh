@@ -86,6 +86,34 @@ stop_service() {
     fi
   fi
 }
+
+service_started() {
+  # NAS_BYPASS_TUN + MosDNS 国内上游直连绕过 tun0/hijack-dns
+  (
+    for _i in 1 2 3 4 5 6 7 8 9 10; do
+      if nft list chain inet sing-box prerouting >/dev/null 2>&1; then
+        nft list chain inet sing-box prerouting | grep -q 'c4:83:4f:27:20:15' || \
+          nft insert rule inet sing-box prerouting ether saddr '{ c4:83:4f:27:20:15, b6:2b:ce:69:af:96 }' return 2>/dev/null || true
+        nft list chain inet sing-box prerouting | grep -q 'iifname "eth0"' || \
+          nft insert rule inet sing-box prerouting iifname "eth0" return 2>/dev/null || true
+        nft list chain inet sing-box output | grep -q '223.5.5.5' || \
+          nft insert rule inet sing-box output ip daddr '{ 223.5.5.5, 1.12.12.12, 119.29.29.29 }' return 2>/dev/null || true
+        nft list chain inet sing-box output | grep -q 'ipv6-icmp' || {
+          nft insert rule inet sing-box output meta l4proto ipv6-icmp return 2>/dev/null || true
+          nft insert rule inet sing-box output ip6 daddr '{ fe80::/10, ff00::/8 }' return 2>/dev/null || true
+        }
+        nft list chain inet sing-box output_udp_icmp | grep -q '223.5.5.5' || \
+          nft insert rule inet sing-box output_udp_icmp ip daddr '{ 223.5.5.5, 1.12.12.12, 119.29.29.29 }' return 2>/dev/null || true
+        nft list chain inet sing-box output_udp_icmp | grep -q 'ipv6-icmp' || {
+          nft insert rule inet sing-box output_udp_icmp meta l4proto ipv6-icmp return 2>/dev/null || true
+          nft insert rule inet sing-box output_udp_icmp ip6 daddr '{ fe80::/10, ff00::/8 }' return 2>/dev/null || true
+        }
+        break
+      fi
+      sleep 1
+    done
+  ) &
+}
 INITEOF
 chmod +x files/etc/init.d/sing-box
 
