@@ -85,6 +85,12 @@ set_dnsmasq_upstream() {
   fi
   TARGET_SERVER="$1"
   NO_RESOLV="$2"
+  # 若此前 AdGuardHome 独占了 53（dnsmasq.port=0）且现已故障，先停掉异常 AGH 并恢复 dnsmasq 监听 53
+  if [ "$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || echo 53)" = "0" ]; then
+    logger -t singbox-watchdog "检测到 53 端口接管失效，正在停止异常 AdGuardHome 并恢复 dnsmasq 监听 53"
+    [ -x /etc/init.d/adguardhome ] && /etc/init.d/adguardhome stop >/dev/null 2>&1 || true
+    uci -q delete dhcp.@dnsmasq[0].port || true
+  fi
   if [ "$NO_RESOLV" = "1" ]; then
     uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null || return 1
     uci set dhcp.@dnsmasq[0].localuse='1' 2>/dev/null || return 1
@@ -103,8 +109,10 @@ apply_mode() {
   FORCE="$2"
   CUR_MODE="$(cat "$STATE_FILE" 2>/dev/null || echo '')"
   if [ "$FORCE" != "1" ] && [ "$CUR_MODE" = "$TARGET_MODE" ]; then
-    if [ ! -x /etc/init.d/mosdns ] || {
-      [ -f "$UPSTREAM_CONF" ] && probe_port_dns "$MOSDNS_PORT" baidu.com aliyun.com
+    if probe_port_dns 53 baidu.com aliyun.com && {
+      [ ! -x /etc/init.d/mosdns ] || {
+        [ -f "$UPSTREAM_CONF" ] && probe_port_dns "$MOSDNS_PORT" baidu.com aliyun.com
+      }
     }; then
       return 0
     fi
