@@ -10,8 +10,8 @@
 # See /LICENSE for more information.
 #
 
-# 1. 固化网关 IP
-sed -i 's/192.168.1.1/192.168.2.253/g' package/base-files/files/bin/config_generate
+# 1. 固化网关 IP (默认 192.168.2.1，并在 99-custom-network 中附带 10.67.89.1 双 IP)
+sed -i 's/192.168.1.1/192.168.2.1/g' package/base-files/files/bin/config_generate
 
 # 2. 设置登录密码为 password (更稳妥的 uci-defaults 方式)
 mkdir -p package/base-files/files/etc/uci-defaults
@@ -56,18 +56,15 @@ start_service() {
     chmod 666 /dev/net/tun
   }
 
-  # 1. 预检：若配置文件缺失或校验失败（如未导入节点），自动回退为传统直连路由模式，防开机断网
+  # 1. 预检：若配置文件缺失或校验失败（如未导入节点），自动回退为直连模式，防开机断网
   if [ ! -f /etc/sing-box/config.json ] || ! /usr/bin/sing-box check -c /etc/sing-box/config.json >/dev/null 2>&1; then
-    logger -t sing-box "Sing-box 配置文件缺失或语法错误，自动降级为传统直连路由模式"
-    uci del dhcp.@dnsmasq[0].noresolv 2>/dev/null || true
-    uci del dhcp.@dnsmasq[0].server 2>/dev/null || true
-    uci add_list dhcp.@dnsmasq[0].server='223.5.5.5' 2>/dev/null
-    uci commit dhcp 2>/dev/null
-    /etc/init.d/dnsmasq restart 2>/dev/null || true
+    logger -t sing-box "Sing-box 配置文件缺失或语法错误，自动降级为直连路由模式"
+    [ -x /usr/bin/singbox-dns-watchdog.sh ] && /usr/bin/singbox-dns-watchdog.sh >/dev/null 2>&1 || true
     return 1
   fi
 
-  # 2. 预检通过：拉起 Sing-box 进程
+  # 2. 预检通过：清除停服标记并向 procd 注册 Sing-box 实例（不在 start_service 内同步 pidof，避免冷启动竞态误判）
+  rm -f /tmp/singbox_stopping
   procd_open_instance
   procd_set_param command /usr/bin/sing-box run -c /etc/sing-box/config.json
   procd_set_param respawn 3600 5 0
@@ -75,40 +72,24 @@ start_service() {
   procd_set_param stderr 1
   procd_close_instance
 
-  # 3. 进程探针二次检查：等待 2 秒确认 Sing-box 进程是否成功保持运行
-  sleep 2
-  if pidof sing-box >/dev/null 2>&1; then
-    # 启动成功：接管 dnsmasq 重定向至 Sing-box DNS (127.0.0.1#1053)
-    uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null
-    uci set dhcp.@dnsmasq[0].localuse='1' 2>/dev/null
-    uci del dhcp.@dnsmasq[0].server 2>/dev/null || true
-    uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053' 2>/dev/null
-    uci commit dhcp 2>/dev/null
-    /etc/init.d/dnsmasq restart 2>/dev/null || true
-  else
-    # 启动失败（进程已挂）：自动回退为传统直连路由模式，防断网
-    logger -t sing-box "Sing-box 进程启动失败，自动回退为传统直连路由模式"
-    uci del dhcp.@dnsmasq[0].noresolv 2>/dev/null || true
-    uci del dhcp.@dnsmasq[0].server 2>/dev/null || true
-    uci add_list dhcp.@dnsmasq[0].server='223.5.5.5' 2>/dev/null
-    uci commit dhcp 2>/dev/null
-    /etc/init.d/dnsmasq restart 2>/dev/null || true
-    return 1
-  fi
+  # 3. 异步探活：待 rc.common 提交 procd 拉起进程后，由 watchdog 实测 127.0.0.1:1053 并切换分流模式
+  [ -x /usr/bin/singbox-dns-watchdog.sh ] && (sleep 3; /usr/bin/singbox-dns-watchdog.sh) >/dev/null 2>&1 &
 }
 
 stop_service() {
-  # 停止 Sing-box 时自动还原 dnsmasq 直连公共 DNS (223.5.5.5)，防全网断网
-  uci del dhcp.@dnsmasq[0].noresolv 2>/dev/null || true
-  uci del dhcp.@dnsmasq[0].server 2>/dev/null || true
-  uci add_list dhcp.@dnsmasq[0].server='223.5.5.5' 2>/dev/null
-  uci commit dhcp 2>/dev/null
-  /etc/init.d/dnsmasq restart 2>/dev/null || true
+  # 写入停服标记（阻止 cron 在旧进程尚未完全退出前切回 split），再通过带锁 watchdog 同步切直连
+  touch /tmp/singbox_stopping
+  if [ -x /usr/bin/singbox-dns-watchdog.sh ]; then
+    if ! /usr/bin/singbox-dns-watchdog.sh force-direct >/dev/null 2>&1; then
+      logger -t sing-box "stop_service: force-direct 返回失败（可能锁超时或 SmartDNS 异常），已保留停服标记交由下轮巡检重试"
+      return 1
+    fi
+  fi
 }
 INITEOF
 chmod +x files/etc/init.d/sing-box
 
 # 6. 固件内置权限与目录初始化
-mkdir -p files/usr/bin files/etc/sing-box/nodes
-chmod +x files/usr/bin/sb files/usr/bin/sing-box-menu 2>/dev/null || true
+mkdir -p files/usr/bin files/etc/sing-box/nodes files/etc/smartdns files/etc/init.d
+chmod +x files/usr/bin/sb files/usr/bin/sing-box-menu files/usr/bin/singbox-dns-watchdog.sh files/etc/init.d/smartdns-upstream-init 2>/dev/null || true
 

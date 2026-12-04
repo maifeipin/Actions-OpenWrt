@@ -297,10 +297,15 @@ $outbound_block,
   "dns": {
     "servers": [
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns_domestic",
         "server": "223.5.5.5",
-        "server_port": 53
+        "server_port": 443,
+        "path": "/dns-query",
+        "tls": {
+          "enabled": true,
+          "server_name": "dns.alidns.com"
+        }
       },
       {
         "type": "https",
@@ -328,7 +333,7 @@ $outbound_block,
       }
     ],
     "final": "dns_fallback",
-    "strategy": "ipv4_only"
+    "strategy": "prefer_ipv4"
   },
   "route": {
     "default_domain_resolver": {
@@ -564,10 +569,15 @@ $outbound_list,
   "dns": {
     "servers": [
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns_domestic",
         "server": "223.5.5.5",
-        "server_port": 53
+        "server_port": 443,
+        "path": "/dns-query",
+        "tls": {
+          "enabled": true,
+          "server_name": "dns.alidns.com"
+        }
       },
       {
         "type": "https",
@@ -595,7 +605,7 @@ $outbound_list,
       }
     ],
     "final": "dns_fallback",
-    "strategy": "ipv4_only"
+    "strategy": "prefer_ipv4"
   },
   "route": {
     "default_domain_resolver": {

@@ -1,13 +1,48 @@
 #!/bin/sh
-# Sing-box & sb (sing-box-menu) 固件首次启动初始化脚本
-mkdir -p /etc/sing-box/nodes
+# Sing-box & sb (sing-box-menu) & SmartDNS Watchdog 固件首次启动/升级初始化脚本
+mkdir -p /etc/sing-box/nodes /etc/smartdns /etc/crontabs
+
+# 1. 保留配置升级迁移：若旧版 sysupgrade 恢复了旧脚本/旧二进制，从 /rom 强制恢复新固件原版
+for fw_file in /etc/init.d/sing-box /etc/init.d/smartdns-upstream-init /usr/bin/sing-box /usr/bin/sb /usr/bin/sing-box-menu /usr/bin/singbox-dns-watchdog.sh; do
+  if [ -f "/rom${fw_file}" ]; then
+    cp -af "/rom${fw_file}" "$fw_file"
+  fi
+done
+# 迁移旧 custom.conf 中指向 /etc/smartdns/*-upstream.conf 的受管引用（保留用户自定义规则）
+if [ -f /etc/smartdns/custom.conf ]; then
+  sed -i \
+    '/^[[:space:]]*conf-file[[:space:]]\+\/etc\/smartdns\/\(default\|singbox\)-upstream\.conf[[:space:]]*$/d' \
+    /etc/smartdns/custom.conf || exit 1
+fi
+grep -qE '^[[:space:]]*conf-file[[:space:]]+/tmp/smartdns-default-upstream\.conf[[:space:]]*$' /etc/smartdns/custom.conf 2>/dev/null || \
+  printf '\nconf-file /tmp/smartdns-default-upstream.conf\n' >> /etc/smartdns/custom.conf || exit 1
+rm -f /etc/smartdns/default-upstream.conf /etc/smartdns/singbox-upstream.conf
+
 [ -f /usr/bin/sb ] && chmod +x /usr/bin/sb
 [ -f /usr/bin/sb ] && ln -sf /usr/bin/sb /usr/bin/sing-box-menu
+[ -f /usr/bin/singbox-dns-watchdog.sh ] && chmod +x /usr/bin/singbox-dns-watchdog.sh
+[ -f /etc/init.d/smartdns-upstream-init ] && chmod +x /etc/init.d/smartdns-upstream-init
 
-# 确保 sing-box 二进制与 sb 控制台脚本在 sysupgrade 保留配置中
-for path in /usr/bin/sing-box /etc/sing-box/ /etc/init.d/sing-box /usr/bin/sb /usr/bin/sing-box-menu; do
-  grep -qF "$path" /etc/sysupgrade.conf || echo "$path" >> /etc/sysupgrade.conf
+# 2. 启用开机前置直连初始化服务（START=18，确保每次重启/断电恢复后先写 /tmp 直连兜底）
+/etc/init.d/smartdns-upstream-init enable 2>/dev/null || true
+/etc/init.d/smartdns-upstream-init start 2>/dev/null || true
+
+# 3. 注册每分钟 1053 健康探活与故障自动回退 cron
+grep -qF "/usr/bin/singbox-dns-watchdog.sh" /etc/crontabs/root 2>/dev/null || \
+  echo "* * * * * /usr/bin/singbox-dns-watchdog.sh >/dev/null 2>&1" >> /etc/crontabs/root
+/etc/init.d/cron enable 2>/dev/null || true
+/etc/init.d/cron restart 2>/dev/null || true
+
+# 4. 清理旧版 sysupgrade.conf 中会覆盖新固件脚本或运行态文件的路径
+if [ -f /etc/sysupgrade.conf ]; then
+  for obsolete in /usr/bin/sing-box /etc/init.d/sing-box /etc/smartdns/ /usr/bin/singbox-dns-watchdog.sh /usr/bin/sb /usr/bin/sing-box-menu; do
+    sed -i "\|^${obsolete}$|d" /etc/sysupgrade.conf 2>/dev/null || true
+  done
+fi
+
+# 5. 仅在 sysupgrade.conf 保留真正的用户配置（节点、config.json 与 SmartDNS 自定义规则）
+for path in /etc/sing-box/ /etc/smartdns/custom.conf; do
+  grep -qF "$path" /etc/sysupgrade.conf 2>/dev/null || echo "$path" >> /etc/sysupgrade.conf
 done
 
 exit 0
-

@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+# 在 SmartDNS 启动前，于内存临时文件系统 /tmp 生成默认直连上游
+# 确保任何普通重启或异常断电后，开机初期 100% 为直连兜底，不继承旧 split 状态
+START=18
+
+boot() {
+  start
+}
+
+start() {
+  cat > /tmp/smartdns-default-upstream.conf <<'EOF'
+# [BOOT] 开机默认直连兜底；待 sing-box 1053 健康探活通过后由 watchdog 切为 127.0.0.1:1053
+server-https https://223.5.5.5/dns-query -host-name dns.alidns.com
+server 223.5.5.5
+server 119.29.29.29
+EOF
+  rm -f /tmp/singbox_dns_mode
+}

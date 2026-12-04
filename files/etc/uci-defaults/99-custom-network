@@ -1,5 +1,6 @@
 #!/bin/sh
-uci delete network.@device[0]
+# 1. 双网卡与双 LAN IP (192.168.2.1/24 + 10.67.89.1/24) + 完整 IPv6 Relay 配置
+uci -q delete network.@device[0]
 
 uci set network.lan_dev=device
 uci set network.lan_dev.name='eth1'
@@ -7,12 +8,16 @@ uci set network.lan_dev.name='eth1'
 uci set network.wan_dev=device
 uci set network.wan_dev.name='eth0'
 
+uci set network.globals.packet_steering='1'
+
 uci set network.lan.device='eth1'
 uci set network.lan.proto='static'
-uci set network.lan.ipaddr='192.168.2.253'
-uci set network.lan.netmask='255.255.255.0'
+uci -q delete network.lan.ipaddr
+uci -q delete network.lan.netmask
+uci -q delete network.lan.type
+uci add_list network.lan.ipaddr='192.168.2.1/24'
+uci add_list network.lan.ipaddr='10.67.89.1/24'
 uci set network.lan.ip6assign='64'
-uci delete network.lan.type
 
 uci set network.wan=interface
 uci set network.wan.device='eth0'
@@ -22,6 +27,47 @@ uci -q delete network.wan6
 uci set network.wan6=interface
 uci set network.wan6.device='eth0'
 uci set network.wan6.proto='dhcpv6'
-
+uci set network.wan6.reqaddress='try'
+uci set network.wan6.reqprefix='auto'
+uci set network.wan6.norelease='1'
+uci set network.wan6.sourcefilter='0'
 uci commit network
+
+# 2. DHCP & IPv6 Relay (确保局域网与 NAS qBittorrent 正常获取公网 IPv6)
+uci set dhcp.@dnsmasq[0].filter_aaaa='0'
+uci set dhcp.@dnsmasq[0].filter_a='0'
+uci set dhcp.@dnsmasq[0].cachesize='8000'
+uci set dhcp.@dnsmasq[0].dns_redirect='1'
+uci set dhcp.@dnsmasq[0].localuse='1'
+
+uci set dhcp.lan.ra='relay'
+uci set dhcp.lan.dhcpv6='relay'
+uci set dhcp.lan.ndp='relay'
+uci set dhcp.lan.max_preferred_lifetime='2700'
+uci set dhcp.lan.max_valid_lifetime='5400'
+
+uci set dhcp.wan6=dhcp
+uci set dhcp.wan6.interface='wan6'
+uci set dhcp.wan6.ra='relay'
+uci set dhcp.wan6.dhcpv6='relay'
+uci set dhcp.wan6.ndp='relay'
+uci set dhcp.wan6.master='1'
+uci commit dhcp
+
+# 3. SmartDNS 前置初始化 (监听 6053，由 dnsmasq 转发；国内直连不走 sing-box)
+if uci -q get smartdns.@smartdns[0] >/dev/null 2>&1; then
+  uci set smartdns.@smartdns[0].enabled='1'
+  uci set smartdns.@smartdns[0].port='6053'
+  # 由 watchdog 在 6053 探活通过后统一设置 dnsmasq 上游。
+  uci set smartdns.@smartdns[0].auto_set_dnsmasq='0'
+  uci set smartdns.@smartdns[0].ipv6_server='1'
+  uci set smartdns.@smartdns[0].dualstack_ip_selection='1'
+  uci set smartdns.@smartdns[0].prefetch_domain='1'
+  uci set smartdns.@smartdns[0].serve_expired='1'
+  uci set smartdns.@smartdns[0].cache_size='8192'
+  uci set smartdns.@smartdns[0].seconddns_enabled='0'
+  uci commit smartdns
+fi
+
 rm -f /etc/uci-defaults/99-custom-network
+exit 0
